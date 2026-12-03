@@ -607,6 +607,8 @@
 					</div>
                     <label for="isMinion">Is Minion:</label>
                     <input type="checkbox" id="isMinion" name="isMinion">
+                    <label for="token-quantity">Quantity:</label>
+                    <input type="number" id="token-quantity" name="token-quantity" value="1" min="1" max="10" step="1">
                     <button type="submit">Add Token</button>
                 </form>
             </details>
@@ -676,6 +678,25 @@
 				</div>
 			</details>
 			
+            <details class="dm-controls">
+                <summary>Quick Room</summary>
+                <div style="display: flex; flex-direction: column; gap: 6px; padding: 8px;">
+                    <label for="quick-room-size">Room Size:</label>
+                    <select id="quick-room-size" name="quick-room-size">
+                        <option value="5x5" selected>5x5 — Quick combat</option>
+                        <option value="10x10">10x10</option>
+                        <option value="15x15">15x15</option>
+                        <option value="20x20">20x20 — Tavern common room</option>
+                    </select>
+                    <label for="quick-room-type">Room Type:</label>
+                    <select id="quick-room-type" name="quick-room-type">
+                        <option value="arena" selected>Empty Arena</option>
+                        <option value="tavern">Tavern Common Room</option>
+                    </select>
+                    <button type="button" id="generate-room-button">Generate Room</button>
+                </div>
+            </details>
+
 			<details id="dice-roll-section">
                 <summary>Dice Roller</summary>
                 <div id="dice-roll-controls" style="padding: 8px; display: flex; flex-direction: column; gap: 6px;">

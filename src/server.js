@@ -27,8 +27,8 @@ const io = socketIo(server, {
         credentials: true
     },
     serveClient: true, // Serve the socket.io client library
-    pingInterval: 10000,
-    pingTimeout: 5000,
+    pingInterval: 25000,
+    pingTimeout: 20000,
     transports: ['websocket', 'polling'],
     maxHttpBufferSize: 1e8
 });
@@ -152,6 +152,118 @@ function normalizeWalls(wallsData, width, height) {
     return normalized;
 }
 
+// --- Batch token placement helpers (v3.4.2) ---
+// A cell is free for a token only if the token's whole footprint fits
+// inside the grid, touches no wall, and overlaps no existing token
+// (including copies already placed in the same batch).
+function isCellFreeForToken(x, y, size, occupiedCells) {
+    const width = gameState.gridSize.width;
+    const height = gameState.gridSize.height;
+    if (x < 0 || y < 0 || x + size > width || y + size > height) {
+        return false;
+    }
+    // isCollision() treats out-of-bounds cells as non-colliding, so the
+    // explicit bounds check above is what keeps a token inside the grid.
+    if (isCollision(x, y, { size }, gameState.walls, width, height)) {
+        return false;
+    }
+    for (let dy = 0; dy < size; dy++) {
+        for (let dx = 0; dx < size; dx++) {
+            if (occupiedCells.has(`${x + dx},${y + dy}`)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Find the nearest free cell to (startX, startY) for a token of `size`,
+// searching in expanding Chebyshev rings (the spawn cell itself first,
+// then the 8 cells around it, then the next ring, ...). `extraTokens`
+// are tokens placed earlier in the same batch and count as occupied.
+// Returns { x, y } or null when no free cell exists anywhere on the grid.
+function findFreeCell(startX, startY, size, extraTokens) {
+    const occupiedCells = new Set();
+    const allTokens = gameState.tokens.concat(extraTokens || []);
+    for (const token of allTokens) {
+        const tokenSize = token.size || 1;
+        for (let dy = 0; dy < tokenSize; dy++) {
+            for (let dx = 0; dx < tokenSize; dx++) {
+                occupiedCells.add(`${token.x + dx},${token.y + dy}`);
+            }
+        }
+    }
+    const maxRing = Math.max(gameState.gridSize.width, gameState.gridSize.height);
+    for (let ring = 0; ring <= maxRing; ring++) {
+        for (let dy = -ring; dy <= ring; dy++) {
+            for (let dx = -ring; dx <= ring; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+                const x = startX + dx;
+                const y = startY + dy;
+                if (isCellFreeForToken(x, y, size, occupiedCells)) {
+                    return { x, y };
+                }
+            }
+        }
+    }
+    return null;
+}
+
+// Build a server-side token from client-supplied data, exactly as the
+// original addToken handler did (same defaults, same server-generated id,
+// same DM-only maxHP/hp handling). x/y must already be a free cell.
+function buildToken(tokenData, role, username, x, y) {
+    return {
+        ...tokenData, // Includes name, size, rotation, image/color, isMinion
+        id: `${Date.now()}_${Math.random().toString(36).substr(2, 9)}`, // Generate unique ID on server
+        owner: username, // Set owner based on logged-in user
+        parentOwner: tokenData.isMinion ? username : null, // Set parent owner if it's a minion
+
+        // Ensure default numeric/boolean values if not provided by client or are invalid
+        x: x,
+        y: y,
+        size: Number.isFinite(tokenData.size) && tokenData.size > 0 ? Number(tokenData.size) : 1,
+        rotation: Number.isFinite(tokenData.rotation) ? Number(tokenData.rotation) % 360 : 0,
+        maxHP: role === 'dm' && Number.isFinite(tokenData.maxHP) ? Number(tokenData.maxHP) : 0, // Only DM sets maxHP
+        hp: role === 'dm' && Number.isFinite(tokenData.hp) ? Number(tokenData.hp) : 0,         // Only DM sets hp
+        initiative: Number.isFinite(tokenData.initiative) ? Number(tokenData.initiative) : 0,
+        ac: Number.isFinite(tokenData.ac) ? Number(tokenData.ac) : 0,
+        sightRadius: Number.isFinite(tokenData.sightRadius) ? Number(tokenData.sightRadius) : 0,
+        isLightSource: Boolean(tokenData.isLightSource),
+        brightRange: Number.isFinite(tokenData.brightRange) ? Number(tokenData.brightRange) : 0,
+        dimRange: Number.isFinite(tokenData.dimRange) ? Number(tokenData.dimRange) : 0,
+        name: tokenData.name && tokenData.name.trim() !== '' ? tokenData.name.trim() : (username ? `${username}'s Token` : 'Unnamed Token'), // Default name
+
+        // Image/color handling - client sends imageUrl or backgroundColor
+        imageUrl: tokenData.imageUrl || null,
+        imageFilename: tokenData.imageFilename || null,
+        backgroundColor: tokenData.backgroundColor || null
+    };
+}
+
+// Validate/normalize an initiative tracker loaded from disk or an import.
+// Returns a safe default ({ tokenOrder: [], currentIndex: -1, roundCount: 0 })
+// when the input is missing or malformed, so a bad/old save can never crash
+// combat or resurrect a stale turn order.
+function normalizeInitiativeTracker(trackerData) {
+    const defaults = { tokenOrder: [], currentIndex: -1, roundCount: 0 };
+    if (!trackerData || typeof trackerData !== 'object') {
+        return defaults;
+    }
+    return {
+        tokenOrder: Array.isArray(trackerData.tokenOrder)
+            ? trackerData.tokenOrder
+                .filter(entry => entry && typeof entry === 'object' && typeof entry.tokenId === 'string')
+                .map(entry => ({
+                    tokenId: entry.tokenId,
+                    initiative: Number.isFinite(entry.initiative) ? Number(entry.initiative) : 0
+                }))
+            : [],
+        currentIndex: Number.isFinite(trackerData.currentIndex) ? Math.floor(trackerData.currentIndex) : -1,
+        roundCount: Number.isFinite(trackerData.roundCount) ? Math.floor(trackerData.roundCount) : 0
+    };
+}
+
 // Initialize walls on startup if needed (will be overwritten by loadState if file exists)
 function initializeWalls() {
     const { width, height } = gameState.gridSize;
@@ -183,6 +295,10 @@ async function loadState() {
 
         // Load view state if present, otherwise use defaults
         gameState.viewState = parsed.viewState || { scale: 1, panX: 0, panY: 0 };
+
+        // Load the initiative tracker if present, otherwise start with no combat.
+        // (Previously this was saved but never restored, so combat reset on restart.)
+        gameState.initiativeTracker = normalizeInitiativeTracker(parsed.initiativeTracker);
 
 
         // Ensure tokens have necessary default properties if missing from loaded state (for backwards compatibility)
@@ -224,6 +340,7 @@ async function loadState() {
             viewState: { scale: 1, panX: 0, panY: 0 },
             isGridVisible: true,
 			isMapFullyVisible: false, // NEW: Default state for toggle
+            initiativeTracker: { tokenOrder: [], currentIndex: -1, roundCount: 0 },
         };
          console.log("Initialized default state.");
     }
@@ -307,6 +424,17 @@ io.on('connection', (socket) => {
             return;
         }
 
+        // Single-DM rule (v3.4.2): only the first DM gets the slot. A second
+        // login as DM is rejected while one is connected. The same socket
+        // re-logging in (e.g. after a reconnect) is allowed through, and
+        // the slot frees itself when the DM disconnects (see disconnect
+        // handler, which removes the socket from connectedDMs).
+        if (role === 'dm' && connectedDMs.size > 0 && !connectedDMs.has(socket.id)) {
+            socket.emit('error', 'A DM is already in this session');
+            console.warn(`Client ${socket.id} login failed: DM slot already taken.`);
+            return;
+        }
+
         // If we reach here, the username is either new or belongs to this socket (e.g., reconnect)
 
         // If the username was previously used by *this* socket ID, clean up the old entry first
@@ -354,40 +482,25 @@ io.on('connection', (socket) => {
 
         // Only allow DM or a logged-in player to add a token
         if (role === 'dm' || username) {
-            const newToken = {
-                ...tokenData, // Includes name, size, rotation, image/color, isMinion
-                id: `${Date.now()}_${Math.random().toString(36).substr(2, 9)}`, // Generate unique ID on server
-                owner: username, // Set owner based on logged-in user
-                parentOwner: tokenData.isMinion ? username : null, // Set parent owner if it's a minion
-
-                 // Ensure default numeric/boolean values if not provided by client or are invalid
-                x: Number.isFinite(tokenData.x) ? Number(tokenData.x) : Math.floor(gameState.gridSize.width / 2), // Default position
-                y: Number.isFinite(tokenData.y) ? Number(tokenData.y) : Math.floor(gameState.gridSize.height / 2),
-                size: Number.isFinite(tokenData.size) && tokenData.size > 0 ? Number(tokenData.size) : 1,
-                rotation: Number.isFinite(tokenData.rotation) ? Number(tokenData.rotation) % 360 : 0,
-                maxHP: role === 'dm' && Number.isFinite(tokenData.maxHP) ? Number(tokenData.maxHP) : 0, // Only DM sets maxHP
-                hp: role === 'dm' && Number.isFinite(tokenData.hp) ? Number(tokenData.hp) : 0,         // Only DM sets hp
-                initiative: Number.isFinite(tokenData.initiative) ? Number(tokenData.initiative) : 0,
-                ac: Number.isFinite(tokenData.ac) ? Number(tokenData.ac) : 0,
-                sightRadius: Number.isFinite(tokenData.sightRadius) ? Number(tokenData.sightRadius) : 0, // <--- Handle sightRadius from client
-                isLightSource: Boolean(tokenData.isLightSource), // <--- Handle isLightSource
-                brightRange: Number.isFinite(tokenData.brightRange) ? Number(tokenData.brightRange) : 0, // <--- Handle brightRange
-                dimRange: Number.isFinite(tokenData.dimRange) ? Number(tokenData.dimRange) : 0,     // <--- Handle dimRange
-                name: tokenData.name && tokenData.name.trim() !== '' ? tokenData.name.trim() : (username ? `${username}'s Token` : 'Unnamed Token'), // Default name
-
-
-                 // Image/color handling - client sends imageUrl or backgroundColor
-                 imageUrl: tokenData.imageUrl || null,
-                 imageFilename: tokenData.imageFilename || null,
-                 backgroundColor: tokenData.backgroundColor || null
-            };
-
             // Server-side validation for position bounds (optional but good)
-            const maxX = gameState.gridSize.width - newToken.size;
-            const maxY = gameState.gridSize.height - newToken.size;
-            newToken.x = Math.max(0, Math.min(newToken.x, maxX));
-            newToken.y = Math.max(0, Math.min(newToken.y, maxY));
+            const size = Number.isFinite(tokenData.size) && tokenData.size > 0 ? Number(tokenData.size) : 1;
+            const maxX = gameState.gridSize.width - size;
+            const maxY = gameState.gridSize.height - size;
+            const requestedX = Number.isFinite(tokenData.x) ? Number(tokenData.x) : Math.floor(gameState.gridSize.width / 2);
+            const requestedY = Number.isFinite(tokenData.y) ? Number(tokenData.y) : Math.floor(gameState.gridSize.height / 2);
+            const clampedX = Math.max(0, Math.min(requestedX, maxX));
+            const clampedY = Math.max(0, Math.min(requestedY, maxY));
 
+            // Never drop a token on a wall or on top of another token:
+            // the requested cell first, then the nearest free cell.
+            const freeCell = findFreeCell(clampedX, clampedY, size, []);
+            if (!freeCell) {
+                socket.emit('error', 'No free space to place token.');
+                console.warn(`Client ${socket.id} attempted to add token with no free space nearby.`);
+                return;
+            }
+
+            const newToken = buildToken(tokenData, role, username, freeCell.x, freeCell.y);
 
             gameState.tokens.push(newToken);
             console.log(`Token added by "${username}" (${role}): "${newToken.name}" (ID: ${newToken.id})`);
@@ -396,6 +509,77 @@ io.on('connection', (socket) => {
         } else {
              socket.emit('error', 'Authentication required or role mismatch to add tokens.');
              console.warn(`Client ${socket.id} attempted to add token without login or proper role.`);
+        }
+    });
+
+    // --- Batch token adding (v3.4.2) ---
+    // Adds `count` copies of `base` in one go: one broadcast, one autosave.
+    // Copies are numbered ("Zombie 1", "Zombie 2", ...) and each is placed
+    // on the nearest free cell to the requested spawn, so a batch never
+    // stacks tokens, never drops one on a wall, and never traps one.
+    socket.on('addTokens', ({ base, count } = {}) => {
+        const role = roleFromSocket(socket);
+        const username = getUsernameFromSocket(socket);
+
+        // Same auth as addToken: DM or a logged-in player
+        if (!(role === 'dm' || username)) {
+            socket.emit('error', 'Authentication required or role mismatch to add tokens.');
+            console.warn(`Client ${socket.id} attempted to add tokens without login or proper role.`);
+            return;
+        }
+
+        if (!base || typeof base !== 'object') {
+            socket.emit('error', 'Invalid token data.');
+            return;
+        }
+
+        // Clamp count to 1-10 (bad input defaults to 1)
+        let wanted = Math.floor(Number(count));
+        if (!Number.isFinite(wanted)) wanted = 1;
+        wanted = Math.max(1, Math.min(10, wanted));
+
+        const size = Number.isFinite(base.size) && base.size > 0 ? Number(base.size) : 1;
+        const maxX = gameState.gridSize.width - size;
+        const maxY = gameState.gridSize.height - size;
+        const requestedX = Number.isFinite(base.x) ? Number(base.x) : Math.floor(gameState.gridSize.width / 2);
+        const requestedY = Number.isFinite(base.y) ? Number(base.y) : Math.floor(gameState.gridSize.height / 2);
+        const spawnX = Math.max(0, Math.min(requestedX, maxX));
+        const spawnY = Math.max(0, Math.min(requestedY, maxY));
+
+        // Base name, using the same default rule as addToken
+        const baseName = base.name && base.name.trim() !== '' ? base.name.trim() : (username ? `${username}'s Token` : 'Unnamed Token');
+
+        const placed = [];
+        for (let i = 0; i < wanted; i++) {
+            const copyData = {
+                ...base,
+                // Number every copy when adding more than one
+                name: wanted > 1 ? `${baseName} ${i + 1}` : baseName
+            };
+            const freeCell = findFreeCell(spawnX, spawnY, size, placed);
+            if (!freeCell) {
+                // No free cell for this copy: skip it, keep the rest.
+                console.log(`Batch add: no free cell for copy ${i + 1} of ${wanted} ("${copyData.name}"), skipping.`);
+                continue;
+            }
+            placed.push(buildToken(copyData, role, username, freeCell.x, freeCell.y));
+        }
+
+        if (placed.length === 0) {
+            socket.emit('error', 'No free space to place tokens.');
+            console.warn(`Client ${socket.id} attempted to add ${wanted} tokens with no free space nearby.`);
+            return;
+        }
+
+        for (const token of placed) {
+            gameState.tokens.push(token);
+        }
+        console.log(`${placed.length} token(s) added by "${username}" (${role}): ${placed.map(t => `"${t.name}"`).join(', ')}`);
+        io.emit('updateTokens', gameState.tokens); // One broadcast for the whole batch
+        saveStateDebounced(); // One autosave for the whole batch
+
+        if (placed.length < wanted) {
+            socket.emit('saveSuccess', `Added ${placed.length} of ${wanted} tokens — no free space nearby for the rest.`);
         }
     });
 
@@ -457,7 +641,11 @@ io.on('connection', (socket) => {
                 token.y = serverTargetY; // Update to the validated single step
                 token.rotation = newRotation; // Update rotation (client sends this regardless of move)
                 // console.log(`Server: Token moved: "${token.name}" (ID: ${tokenId}) to [${token.x}, ${token.y}], Rot: ${token.rotation}`); // COMMENTED OUT
-                io.emit('updateTokens', gameState.tokens); // Broadcast the updated list of tokens to ALL clients
+                // Delta broadcast: only the moved token's position/rotation.
+                // The full tokens array (including base64 image data) is NOT
+                // re-sent on every drag step; clients sync fully via
+                // init / fullStateUpdate / updateTokens when needed.
+                io.emit('updateToken', { tokenId: token.id, x: token.x, y: token.y, rotation: token.rotation });
                 saveStateDebounced(); // Auto-save state after change
             }
 
@@ -610,6 +798,11 @@ io.on('connection', (socket) => {
 				gameState.isGridVisible = newState.isGridVisible !== undefined ? Boolean(newState.isGridVisible) : true;
 				gameState.isMapFullyVisible = newState.isMapFullyVisible !== undefined ? Boolean(newState.isMapFullyVisible) : false;
 				gameState.viewState = newState.viewState || { scale: 1, panX: 0, panY: 0 }; // Ensure viewState
+				// Restore the initiative tracker when the import carries one;
+				// imports from older saves without one keep the current tracker.
+				if (newState.initiativeTracker && typeof newState.initiativeTracker === 'object') {
+					gameState.initiativeTracker = normalizeInitiativeTracker(newState.initiativeTracker);
+				}
 
 
 				// Normalize imported walls based on the imported/default grid size

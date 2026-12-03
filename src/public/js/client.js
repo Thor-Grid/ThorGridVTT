@@ -9,6 +9,12 @@ document.addEventListener('DOMContentLoaded', () => {
 	let socket = null; // Initialize socket variable
 	let username = null;
 	let currentRole = null;
+	// Saved login, kept separate from username/currentRole: those are cleared
+	// on disconnect (login screen state), but these survive so a reconnect
+	// can log the user back in automatically. Only set once the user has
+	// actually logged in; cleared again if the name turns out to be taken.
+	let savedUsername = null;
+	let savedRole = null;
 	let isMapFullyVisible = false;
 
 	// Suppress Autofill errors to clean up console
@@ -97,6 +103,130 @@ document.addEventListener('DOMContentLoaded', () => {
 			// If we checked all owned tokens and none were adjacent to this wall cell
 			return false;
 		}
+
+	// --- Quick Room generator (v3.4.2) ---
+	// Pure function: builds a room's walls on a COPY of `wallsInput` and
+	// returns { walls, placed, skipped, error }. It touches no DOM and no
+	// globals, so it can be tested on its own (see the extraction test).
+	// Layout: the room is centred on the grid, with perimeter walls and a
+	// single 1-cell door gap in the middle of the south wall (for even
+	// widths, the cell just left of centre). Tavern adds a bar counter
+	// along the inside of the north wall (1 cell thick, length roomW - 4,
+	// centred, 1 cell in from the north wall) and 2x2 table blocks: 0 for
+	// a 5x5 room, 2 for 10x10, 4 for 15x15 and 20x20, placed at the
+	// corners of the usable interior with at least 1 cell of clearance
+	// from the walls, the bar, and each other. A wall cell is never placed
+	// on a cell occupied by a token (footprint included) — that cell is
+	// left open and counted in `skipped`. `placed` counts only wall cells
+	// newly set to 1. If the room (plus 1 cell of margin on each side)
+	// does not fit the grid, `walls` is null and `error` explains why.
+	function buildRoomWalls(wallsInput, gridW, gridH, tokens, roomW, roomH, type) {
+		roomW = Math.floor(roomW);
+		roomH = Math.floor(roomH);
+		if (!Number.isFinite(roomW) || !Number.isFinite(roomH) || roomW < 3 || roomH < 3) {
+			return { walls: null, placed: 0, skipped: 0, error: 'Invalid room size.' };
+		}
+		if (roomW + 2 > gridW || roomH + 2 > gridH) {
+			return { walls: null, placed: 0, skipped: 0, error: 'Room too big for the current scene — pick a smaller room or a larger scene size.' };
+		}
+
+		// Deep copy, normalised to 0/1.
+		const walls = [];
+		for (let y = 0; y < gridH; y++) {
+			walls[y] = [];
+			for (let x = 0; x < gridW; x++) {
+				walls[y][x] = (wallsInput && wallsInput[y] && wallsInput[y][x] === 1) ? 1 : 0;
+			}
+		}
+
+		// Cells occupied by tokens (footprint included).
+		const occupied = new Set();
+		(tokens || []).forEach((token) => {
+			const size = token.size || 1;
+			for (let dy = 0; dy < size; dy++) {
+				for (let dx = 0; dx < size; dx++) {
+					occupied.add(`${token.x + dx},${token.y + dy}`);
+				}
+			}
+		});
+
+		let placed = 0;
+		let skipped = 0;
+		function setWall(x, y) {
+			if (occupied.has(`${x},${y}`)) {
+				if (walls[y][x] !== 1) skipped++;
+				return;
+			}
+			if (walls[y][x] !== 1) {
+				walls[y][x] = 1;
+				placed++;
+			}
+		}
+
+		const x0 = Math.floor((gridW - roomW) / 2);
+		const y0 = Math.floor((gridH - roomH) / 2);
+		const x1 = x0 + roomW - 1;
+		const y1 = y0 + roomH - 1;
+		const doorX = x0 + Math.floor((roomW - 1) / 2);
+
+		// Perimeter walls, leaving the door gap open in the south wall.
+		for (let x = x0; x <= x1; x++) {
+			setWall(x, y0);
+			if (x !== doorX) setWall(x, y1);
+		}
+		for (let y = y0 + 1; y <= y1 - 1; y++) {
+			setWall(x0, y);
+			setWall(x1, y);
+		}
+
+		if (type === 'tavern') {
+			// Bar counter: 1 cell thick, along the inside of the north wall.
+			const barLen = roomW - 4;
+			const barY = y0 + 1;
+			const barX0 = x0 + Math.floor((roomW - barLen) / 2);
+			for (let i = 0; i < barLen; i++) {
+				setWall(barX0 + i, barY);
+			}
+
+			// Tables: 2x2 blocks at the corners of the usable interior.
+			const smallest = Math.min(roomW, roomH);
+			const desired = smallest <= 5 ? 0 : smallest <= 10 ? 2 : 4;
+			if (desired > 0) {
+				const xMin = x0 + 2;
+				const xMax = x0 + roomW - 4;
+				const yMin = y0 + 3; // 1 cell clear of the bar (bar is at y0 + 1)
+				const yMax = y0 + roomH - 4;
+				if (xMax >= xMin && yMax >= yMin) {
+					const rows = desired === 2 ? 1 : 2;
+					const xs = [xMin, xMax];
+					const ys = rows === 1 ? [Math.floor((yMin + yMax) / 2)] : [yMin, yMax];
+					for (const ty of ys) {
+						for (const tx of xs) {
+							// Skip the whole table if any of its cells is
+							// occupied by a token — never a partial table.
+							let blocked = false;
+							for (let dy = 0; dy < 2 && !blocked; dy++) {
+								for (let dx = 0; dx < 2; dx++) {
+									if (occupied.has(`${tx + dx},${ty + dy}`)) blocked = true;
+								}
+							}
+							if (blocked) {
+								skipped += 4;
+								continue;
+							}
+							for (let dy = 0; dy < 2; dy++) {
+								for (let dx = 0; dx < 2; dx++) {
+									setWall(tx + dx, ty + dy);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		return { walls, placed, skipped, error: null };
+	}
 
 	// Load Socket.IO client library dynamically
 	function loadSocketIO() {
@@ -227,9 +357,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
 		socket = io(url, {
 			reconnection: true,
-			reconnectionAttempts: 5,
+			reconnectionAttempts: Infinity,
 			reconnectionDelay: 1000,
-			reconnectionDelayMax: 5000,
+			reconnectionDelayMax: 10000,
 			timeout: 20000,
 			transports: ['websocket', 'polling'],
 			query: { clientType: isElectron ? 'electron' : 'browser' }
@@ -243,6 +373,13 @@ document.addEventListener('DOMContentLoaded', () => {
 			document.getElementById('loginButton').textContent = 'Join';
 			initializeDarkMode();
 			resizeCanvas(); // Ensure canvas size is set on connect
+			// Re-login after a reconnect using the saved credentials.
+			// savedUsername/savedRole are only set once the user has logged
+			// in, so a first-time visitor is never auto-logged-in.
+			if (savedUsername && savedRole) {
+				console.log(`Re-logging in after (re)connect as ${savedUsername} (${savedRole})...`);
+				socket.emit('login', { username: savedUsername, role: savedRole });
+			}
 		});
 
 		socket.on('connect_error', (err) => {
@@ -288,37 +425,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
 		});
 
-		socket.on('reconnect', (attempt) => {
-			console.log('Reconnected to server on attempt:', attempt);
-			showNotification('Reconnected to server!');
-			// Attempt to re-login with stored credentials
-			if (username && currentRole) {
-				console.log('Attempting to re-login after reconnect...');
-				socket.emit('login', { username, role: currentRole });
-			} else {
-				// If no stored credentials, ensure login screen is visible
+		// In Socket.IO 4.x, reconnect / reconnect_attempt / reconnect_failed
+		// are Manager events, not Socket events — they fire on socket.io
+		// (the Manager), so the old socket.on('reconnect', ...) handlers
+		// never ran. The actual re-login happens in the 'connect' handler
+		// above; these just update the UI.
+		if (socket.io) {
+			socket.io.on('reconnect', (attempt) => {
+				console.log('Reconnected to server on attempt:', attempt);
+				showNotification('Reconnected to server!');
+				// Re-enable login button as reconnection is managed by socket.io
+				document.getElementById('loginButton').disabled = false;
+				document.getElementById('loginButton').textContent = 'Join';
+			});
+
+			socket.io.on('reconnect_attempt', (attempt) => {
+				console.log('Reconnect attempt:', attempt);
+				// Optional: Show reconnect attempt notification
+				// showNotification(`Connection attempt ${attempt}...`, false);
+				document.getElementById('loginButton').textContent = `Reconnecting (${attempt})...`;
+			});
+
+			socket.io.on('reconnect_failed', () => {
+				console.error('Reconnection failed after multiple attempts');
+				showNotification('Failed to reconnect. Please check the server or refresh the page.', true);
+				document.getElementById('loginButton').disabled = true;
+				document.getElementById('loginButton').textContent = 'Reconnect Failed';
+				// Ensure login screen is visible
 				document.getElementById('loginScreen').classList.remove('hidden');
-			}
-			// Re-enable login button as reconnection is managed by socket.io
-			document.getElementById('loginButton').disabled = false;
-			document.getElementById('loginButton').textContent = 'Join';
-		});
-
-		socket.on('reconnect_attempt', (attempt) => {
-			console.log('Reconnect attempt:', attempt);
-			// Optional: Show reconnect attempt notification
-			// showNotification(`Connection attempt ${attempt}...`, false);
-			document.getElementById('loginButton').textContent = `Reconnecting (${attempt})...`;
-		});
-
-		socket.on('reconnect_failed', () => {
-			console.error('Reconnection failed after multiple attempts');
-			showNotification('Failed to reconnect. Please check the server or refresh the page.', true);
-			document.getElementById('loginButton').disabled = true;
-			document.getElementById('loginButton').textContent = 'Reconnect Failed';
-			// Ensure login screen is visible
-			document.getElementById('loginScreen').classList.remove('hidden');
-		});
+			});
+		}
 
 		socket.on('ping', () => {
 			// console.log('Ping sent to server'); // Keep console clean
@@ -2061,6 +2197,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 			const isMinion = document.getElementById('isMinion').checked;
+			// Quantity for batch adding (DM form only): 1-10, default 1 on bad input.
+			const quantityInput = document.getElementById('token-quantity');
+			let quantityValue = quantityInput ? parseInt(quantityInput.value, 10) : 1;
+			if (!Number.isFinite(quantityValue)) quantityValue = 1;
+			quantityValue = Math.max(1, Math.min(10, quantityValue));
 
 			function submitToken(imageUrl) {
 				if (!imageUrl && !colorValue) {
@@ -2106,16 +2247,24 @@ document.addEventListener('DOMContentLoaded', () => {
 					owner: username // DM is always the owner here
 				};
 
-				console.log(`Attempting to add token: ${newTokenData.name}`);
+				console.log(`Attempting to add token: ${newTokenData.name} (x${quantityValue})`);
 
 				try {
-					socket.emit('addToken', newTokenData);
+					if (quantityValue === 1) {
+						// Single token: exactly the old behaviour.
+						socket.emit('addToken', newTokenData);
+					} else {
+						// Batch: the server numbers the copies ("Zombie 1",
+						// "Zombie 2", ...) and finds a free cell for each.
+						socket.emit('addTokens', { base: newTokenData, count: quantityValue });
+					}
 				} catch (err) {
 					console.error('Error emitting addToken:', err);
 					showNotification('Failed to add token. Please try again.', true);
 				}
 
 				// Clear the form after submission
+				if (quantityInput) quantityInput.value = '1';
 				document.getElementById('token-name').value = '';
 				document.getElementById('token-image').value = '';
 				document.getElementById('token-image-file').value = '';
@@ -2376,6 +2525,45 @@ document.addEventListener('DOMContentLoaded', () => {
 			// Optional: Hide the custom inputs again after applying
 			// customSizeInputsDiv.style.display = 'none';
 		});
+
+		// --- Quick Room Generator (v3.4.2) ---
+		// Builds the room's walls locally with buildRoomWalls(), then sends
+		// the whole walls array once via the existing DM-only updateWalls
+		// event — the same pattern wall drawing uses on mouseup. The server
+		// normalises and broadcasts it; no new server event is needed.
+		const generateRoomButton = document.getElementById('generate-room-button');
+		if (generateRoomButton) {
+			generateRoomButton.addEventListener('click', () => {
+				if (currentRole !== 'dm') {
+					showNotification('Only the DM can generate rooms.', false);
+					return;
+				}
+				const sizeSelect = document.getElementById('quick-room-size');
+				const typeSelect = document.getElementById('quick-room-type');
+				if (!sizeSelect || !typeSelect) return;
+				const sizeParts = sizeSelect.value.split('x');
+				const roomW = parseInt(sizeParts[0], 10);
+				const roomH = parseInt(sizeParts[1], 10);
+				const result = buildRoomWalls(walls, currentGridWidthCells, currentGridHeightCells, tokensData, roomW, roomH, typeSelect.value);
+				if (result.error) {
+					showNotification(result.error, true);
+					return;
+				}
+				if (result.placed === 0) {
+					showNotification('No walls to add — that room is already walled in here.', false);
+					return;
+				}
+				walls = result.walls;
+				maskDirty = true;
+				drawGrid();
+				socket.emit('updateWalls', walls);
+				let message = `Generated a ${roomW}x${roomH} ${typeSelect.value === 'tavern' ? 'Tavern Common Room' : 'Empty Arena'} (${result.placed} wall cells).`;
+				if (result.skipped > 0) {
+					message += ` ${result.skipped} wall cells were left open where tokens are standing.`;
+				}
+				showNotification(message);
+			});
+		}
 
 
 		// --- Interaction Mode Buttons ---
@@ -3110,6 +3298,11 @@ document.addEventListener('DOMContentLoaded', () => {
 				showNotification('Not connected to server. Cannot login.', true);
 				return;
 			}
+			// Remember these so a later reconnect can log back in automatically.
+			// Only set once a login is actually sent (never for a visitor who
+			// hasn't pressed Join, and never while disconnected).
+			savedUsername = username;
+			savedRole = currentRole;
 			console.log(`Attempting login as ${username} (${currentRole})`);
 			socket.emit('login', { username, role: currentRole });
 		});
@@ -3118,6 +3311,10 @@ document.addEventListener('DOMContentLoaded', () => {
 			console.log(`Role assigned by server: ${role}, Username: ${assignedUsername}`);
 			currentRole = role;
 			username = assignedUsername;
+			// Confirm the saved login with the server-assigned values, so a
+			// reconnect re-logs in with exactly what the server accepted.
+			savedUsername = assignedUsername;
+			savedRole = role;
 			document.getElementById('loginScreen').classList.add('hidden');
 			document.body.classList.add(`role-${currentRole}`);
 			updateDarkModeStyles(document.body.classList.contains('dark-mode'));
@@ -3389,6 +3586,22 @@ socket.on('updateTokens', (tokens) => {
 			drawGrid();
 		});
 
+		// Delta for a single moved token (see server moveToken handler).
+		// Only { tokenId, x, y, rotation } — no image data — so dragging a
+		// token no longer re-broadcasts the full tokens array every step.
+		// If the token isn't known locally, ignore it: the next full sync
+		// (init / fullStateUpdate / updateTokens) will bring it in.
+		socket.on('updateToken', (delta) => {
+			if (!delta || typeof delta.tokenId !== 'string') return;
+			const token = tokensData.find(t => t.id === delta.tokenId);
+			if (!token) return;
+			if (Number.isFinite(delta.x)) token.x = Number(delta.x);
+			if (Number.isFinite(delta.y)) token.y = Number(delta.y);
+			if (Number.isFinite(delta.rotation)) token.rotation = Number(delta.rotation);
+			maskDirty = true;
+			drawGrid();
+		});
+
 		// Server emits updateWalls. Client receives and updates local walls.
 		socket.on('updateWalls', (newWalls) => {
 			// updateGridSize also sends updateWalls, which will trigger fullStateUpdate anyway.
@@ -3464,12 +3677,17 @@ socket.on('updateTokens', (tokens) => {
 
 		socket.on('error', (message) => {
 			showNotification(message, true);
-			// If username is in use, force the login screen back open
-			if (message === 'Username already in use') {
+			// If username is in use, or the DM slot is already taken, force
+			// the login screen back open
+			if (message === 'Username already in use' || message === 'A DM is already in this session') {
 				document.getElementById('loginScreen').classList.remove('hidden');
 				// Reset role and username on client if login failed due to name conflict
 				currentRole = null;
 				username = null;
+				// Also forget the saved login, or a reconnect would just
+				// retry the same rejected login and fail again.
+				savedUsername = null;
+				savedRole = null;
 				document.body.className = ''; // Remove role class
 					// Re-enable login button if it was disabled during connection attempts
 					document.getElementById('loginButton').disabled = false;

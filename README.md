@@ -4,17 +4,30 @@
 
 ---
 
-## Latest Release: Version 3.4.0 - The Combat Update
+## Latest Release: Version 3.4.2 - Stability & DM Tools Update
 
-This version introduces a full initiative tracker, a UI label toggle to reduce clutter, a massively expanded monster library, and many other quality-of-life improvements.
+This version fixes connection drops and reconnect problems on ad-hoc / flaky Wi-Fi, and adds a few DM tools. Socket.IO heartbeats are loosened to the defaults (25s ping interval, 20s ping timeout), reconnection is unlimited with automatic re-login after a drop, and token drags now broadcast only the moved token's position instead of the full token list every step. The initiative tracker is now correctly restored after a restart or state import, only the first DM gets the DM slot, the DM token form can add several copies at once with smart placement, and a new Quick Room panel generates a 5x5–20x20 arena or tavern in one click. The in-repo `gameState.json` sample has been removed.
 
-**> > > [Download v3.4.0 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
+**> > > [Download v3.4.2 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
 
 The full, detailed user guide is included with the application and available as a PDF in the release downloads.
 
 ---
 
 ## Version History
+
+### **v3.4.2 - Stability & DM Tools Update**
+*   **Looser Socket.IO Heartbeats:** Ping interval/timeout changed from 10s/5s to the Socket.IO defaults of 25s/20s, so a slow or flaky ad-hoc connection no longer times out and drops players.
+*   **Unlimited Reconnection + Auto Re-Login:** The client no longer gives up after 5 reconnect attempts, and a dropped client now logs back in automatically with its saved username and role. Reconnect events are now listened for on the Socket.IO Manager, where they actually fire in Socket.IO 4.x.
+*   **Lighter Token Drags:** Moving a token now broadcasts a small `updateToken` delta (token id, x, y, rotation) instead of the full tokens array — including base64 token images — on every step.
+*   **Initiative Tracker Persists:** The tracker is now restored from the saved state on startup and from imported states, instead of resetting combat on every restart.
+*   **Single DM:** Only the first person to log in as DM gets the DM slot. A second DM login is rejected with "A DM is already in this session" until the first DM disconnects, when the slot frees up.
+*   **Batch Token Adding:** The DM token form now has a Quantity box (1–10). Adding several copies at once numbers them ("Zombie 1", "Zombie 2", "Zombie 3") and places each on the nearest free cell to the spawn point — never stacked, never on a wall, never on top of another token. If there is no free space nearby, only the copies that fit are added and the DM is told how many. Single-token adds use the same free-cell placement.
+*   **Quick Room Generator:** A new DM panel generates a room centred on the current scene in one click — sizes 5x5, 10x10, 15x15 and 20x20, as an Empty Arena or a Tavern Common Room (bar counter along the north wall and 2x2 tables: none in a 5x5, 2 in a 10x10, 4 in larger rooms). Every room has a 1-cell door gap in the south wall. It only adds walls — it never clears the map, moves a token, or resizes the scene — and it never walls over a token: cells where a token stands are left open. A room that does not fit the current scene size is refused with a message instead of drawing half a room.
+*   **Safe Dependency Bumps:** Electron 32.3.3, Socket.IO 4.8.4, Express 4.22.3, and the Electron Forge 7.11.2 makers — same majors, no breaking changes.
+
+### **v3.4.1 - Build Fix**
+*   Corrected a build failure caused by a file path containing a space.
 
 ### **v3.4.0 - The Combat & Content Update**
 *   **Full Initiative Tracker:** Start combat, automatically sort tokens by initiative, and advance through turns. Any token with an initiative of 0 is ignored.

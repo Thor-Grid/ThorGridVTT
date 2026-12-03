@@ -1,0 +1,45 @@
+# Build the Windows installer for ThorGridVTT on GitHub's servers.
+#
+# Why this exists: building locally needs Node + npm on your own machine.
+# This workflow does that step in a throwaway cloud runner instead, so you
+# only ever download the finished .exe from the Releases page.
+#
+# It only runs when YOU push a version tag (e.g. v3.4.2) — never on pull
+# requests, never on forks, and it uses no stored npm/GitHub tokens of yours.
+# It installs exactly what package-lock.json pins (`npm ci`), nothing newer.
+name: Build Windows installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out the tagged code
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install exactly the locked dependencies
+        run: npm ci
+
+      - name: Build the Windows installer
+        run: npm run make
+
+      - name: Upload the installer as a release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/make/squirrel.windows/x64/*.exe
+            out/make/squirrel.windows/x64/*.nupkg
+          fail_on_unmatched_files: true
