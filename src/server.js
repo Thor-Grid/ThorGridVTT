@@ -64,6 +64,47 @@ const io = socketIo(server, {
                     return false; // No collision detected in the proposed new position
                 }
 
+// --- Slide-along-walls step helper (v3.4.3) ---
+// Pure function: given a token and an intended destination, returns
+// the next single cell the token should move to, or null to stay put.
+// Try order, each candidate in bounds and checked with
+// `isCollisionFn` (the existing wall check):
+//   1. the diagonal step (one cell in both x and y), if both directions
+//      are non-zero — so diagonal movement in open space is unchanged;
+//   2. only if the diagonal is blocked, the X-only step;
+//   3. only if that is blocked too, the Y-only step.
+// A token dragged diagonally along a wall or toward a 1-cell doorway
+// therefore slides along the wall / into the doorway instead of
+// sticking on the wall corner, and no step can ever land on a wall
+// cell: every candidate is collision-checked. The server stays
+// authoritative — this is the same check the old diagonal-only step
+// used, just with axis fallbacks. `isCollisionFn` is passed in so this
+// function touches no globals and can be tested on its own.
+function nextSlideStep(token, destX, destY, walls, gridWidth, gridHeight, isCollisionFn) {
+    const tokenSize = token.size || 1;
+    const maxX = gridWidth - tokenSize;
+    const maxY = gridHeight - tokenSize;
+    const clampedDestX = Math.max(0, Math.min(destX, maxX));
+    const clampedDestY = Math.max(0, Math.min(destY, maxY));
+    if (token.x === clampedDestX && token.y === clampedDestY) return null;
+    const stepX = Math.sign(clampedDestX - token.x);
+    const stepY = Math.sign(clampedDestY - token.y);
+    const candidates = [];
+    if (stepX !== 0 && stepY !== 0) candidates.push({ x: token.x + stepX, y: token.y + stepY });
+    if (stepX !== 0) candidates.push({ x: token.x + stepX, y: token.y });
+    if (stepY !== 0) candidates.push({ x: token.x, y: token.y + stepY });
+    for (const candidate of candidates) {
+        // isCollision() treats out-of-bounds cells as non-colliding, so
+        // the explicit bounds check here is what keeps a token inside
+        // the grid.
+        if (candidate.x < 0 || candidate.x > maxX || candidate.y < 0 || candidate.y > maxY) continue;
+        if (!isCollisionFn(candidate.x, candidate.y, token, walls, gridWidth, gridHeight)) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
 // Serve static files from 'public'
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -597,39 +638,28 @@ io.on('connection', (socket) => {
             const requestedY = Number.isFinite(y) ? Number(y) : token.y; // Client's requested Y
             const newRotation = Number.isFinite(rotation) ? Number(rotation) % 360 : token.rotation;
 
-            // --- SERVER-SIDE SINGLE-STEP & COLLISION CHECK ---
-            // Calculate the target cell based on one step from the token's *current* server position
-            // towards the client's *requested* position.
-            const currentX = token.x;
-            const currentY = token.y;
+            // --- SERVER-SIDE SINGLE-STEP & COLLISION CHECK (v3.4.3) ---
+            // One step from the token's *current* server position towards
+            // the client's *requested* position, via nextSlideStep:
+            // diagonal first, then X-only, then Y-only — each one cell,
+            // in bounds, and collision-checked. A diagonal request into
+            // a wall corner therefore slides along the wall / through a
+            // doorway instead of being blocked outright, and no step can
+            // ever land on a wall cell.
+            const step = nextSlideStep(token, requestedX, requestedY, gameState.walls, gameState.gridSize.width, gameState.gridSize.height, isCollision);
+            const serverTargetX = step ? step.x : token.x;
+            const serverTargetY = step ? step.y : token.y;
 
-            // Determine the direction of the client's request relative to the server's current position
-            // Use Math.sign to get -1, 0, or 1 indicating the step direction
-            const stepX = Math.sign(requestedX - currentX);
-            const stepY = Math.sign(requestedY - currentY);
-
-            // Calculate the proposed server-side target cell (one step from current)
-            let serverTargetX = currentX + stepX;
-            let serverTargetY = currentY + stepY;
-
-            // Server-side clamping of the single step to grid bounds
-            const tokenSize = token.size || 1;
-            const maxX = gameState.gridSize.width - tokenSize;
-            const maxY = gameState.gridSize.height - tokenSize;
-            serverTargetX = Math.max(0, Math.min(serverTargetX, maxX));
-            serverTargetY = Math.max(0, Math.min(serverTargetY, maxY));
-
-            // Only perform collision check if the target cell is different from the current cell
-            if (token.x !== serverTargetX || token.y !== serverTargetY) {
-                // Check for collision at the proposed single step target cell
-                if (isCollision(serverTargetX, serverTargetY, token, gameState.walls, gameState.gridSize.width, gameState.gridSize.height)) {
-                    // If there IS a collision, log it and DO NOT update state or broadcast
-                    console.log(`Server: Collision detected for token ${tokenId} ("${token.name}") at [${serverTargetX}, ${serverTargetY}]. Move blocked.`);
-                    // Optional: Notify the specific client if their move was blocked by server validation
-                    // This might be needed if client-side collision was somehow bypassed or they are cheating.
-                    // socket.emit('moveBlocked', { tokenId: tokenId, x: token.x, y: token.y }); // Tell client to revert to previous server-confirmed position
-                    return; // Stop processing this move request
-                }
+            // No free step, but the (clamped) destination differs from
+            // where the token is: every candidate step is blocked.
+            const tokenSizeForClamp = token.size || 1;
+            const clampedRequestedX = Math.max(0, Math.min(requestedX, gameState.gridSize.width - tokenSizeForClamp));
+            const clampedRequestedY = Math.max(0, Math.min(requestedY, gameState.gridSize.height - tokenSizeForClamp));
+            if (!step && (token.x !== clampedRequestedX || token.y !== clampedRequestedY)) {
+                // Every candidate step is blocked: log it and DO NOT
+                // update state or broadcast.
+                console.log(`Server: Collision detected for token ${tokenId} ("${token.name}") at [${requestedX}, ${requestedY}]. Move blocked.`);
+                return; // Stop processing this move request
             }
             // If we reach here, the single step move is valid (or client requested no change)
 

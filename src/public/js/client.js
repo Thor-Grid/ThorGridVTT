@@ -57,7 +57,49 @@ document.addEventListener('DOMContentLoaded', () => {
 
 			return false; // No collision detected in the proposed new position
 		}
-		
+
+		// --- Slide-along-walls step helper (v3.4.3) ---
+		// Pure function: given a token and an intended destination (already
+		// clamped to the grid by the caller, re-clamped here to be safe),
+		// returns the next single cell the token should move to, or null
+		// to stay put. Try order, each candidate in bounds and checked
+		// with `isCollisionFn` (the existing wall check):
+		//   1. the diagonal step (one cell in both x and y), if both
+		//      directions are non-zero — so diagonal movement in open
+		//      space is unchanged, one step, same as before;
+		//   2. only if the diagonal is blocked, the X-only step;
+		//   3. only if that is blocked too, the Y-only step.
+		// A token dragged diagonally along a wall or toward a 1-cell
+		// doorway therefore slides along the wall / into the doorway
+		// instead of sticking on the wall corner, and no step can ever
+		// land on a wall cell: every candidate is collision-checked.
+		// `isCollisionFn` is passed in so this function touches no
+		// globals and can be tested on its own (see the extraction test).
+		function nextSlideStep(token, destX, destY, walls, gridWidth, gridHeight, isCollisionFn) {
+			const tokenSize = token.size || 1;
+			const maxX = gridWidth - tokenSize;
+			const maxY = gridHeight - tokenSize;
+			const clampedDestX = Math.max(0, Math.min(destX, maxX));
+			const clampedDestY = Math.max(0, Math.min(destY, maxY));
+			if (token.x === clampedDestX && token.y === clampedDestY) return null;
+			const stepX = Math.sign(clampedDestX - token.x);
+			const stepY = Math.sign(clampedDestY - token.y);
+			const candidates = [];
+			if (stepX !== 0 && stepY !== 0) candidates.push({ x: token.x + stepX, y: token.y + stepY });
+			if (stepX !== 0) candidates.push({ x: token.x + stepX, y: token.y });
+			if (stepY !== 0) candidates.push({ x: token.x, y: token.y + stepY });
+			for (const candidate of candidates) {
+				// isCollision() treats out-of-bounds cells as non-colliding,
+				// so the explicit bounds check here is what keeps a token
+				// inside the grid.
+				if (candidate.x < 0 || candidate.x > maxX || candidate.y < 0 || candidate.y > maxY) continue;
+				if (!isCollisionFn(candidate.x, candidate.y, token, walls, gridWidth, gridHeight)) {
+					return candidate;
+				}
+			}
+			return null;
+		}
+
 		// --- Helper to check if a cell is adjacent to an owned player token ---
 		// Used for highlighting walls near players
 		function isAdjacentToOwnedPlayerToken(wallX, wallY, tokensData, username, currentRole) {
@@ -2978,29 +3020,18 @@ document.addEventListener('DOMContentLoaded', () => {
 				const clampedX = Math.max(0, Math.min(newX, maxX));
 				const clampedY = Math.max(0, Math.min(newY, maxY));
 
-				// --- Implement Single-Step Collision Check ---
+				// --- Single-step slide (v3.4.3) ---
 				// Only perform this logic if the intended clamped position is DIFFERENT from the token's current cell
 				if (draggedToken.x !== clampedX || draggedToken.y !== clampedY) {
-
-					const currentX = draggedToken.x;
-					const currentY = draggedToken.y;
-
-					// Calculate the proposed next step: move one cell towards the clamped destination
-					// Math.sign gives -1, 0, or 1
-					let targetX = currentX + Math.sign(clampedX - currentX);
-					let targetY = currentY + Math.sign(clampedY - currentY);
-
-					// Re-clamp this single step to ensure it's still within bounds (should be, but safe)
-					targetX = Math.max(0, Math.min(targetX, maxX));
-					targetY = Math.max(0, Math.min(targetY, maxY));
-
-					// Now check for collision at this *single step* target cell
-					if (!isCollision(targetX, targetY, draggedToken, walls, currentGridWidthCells, currentGridHeightCells)) {
-						// If there is NO collision at the single step target:
+					// nextSlideStep tries the diagonal step first, then
+					// X-only, then Y-only — each collision-checked — so
+					// the token slides along walls and through doorways
+					// instead of sticking on a wall corner.
+					const next = nextSlideStep(draggedToken, clampedX, clampedY, walls, currentGridWidthCells, currentGridHeightCells, isCollision);
+					if (next) {
 						// Update the token's local position to this new single step cell
-						draggedToken.x = targetX;
-						draggedToken.y = targetY;
-						// console.log(`Mouse moving token ${draggedToken.name} to x: ${draggedToken.x}, y: ${draggedToken.y}`); // COMMENTED OUT
+						draggedToken.x = next.x;
+						draggedToken.y = next.y;
 						// Emit the updated position to the server (the server will also validate)
 						socket.emit('moveToken', {
 							tokenId: draggedToken.id,
@@ -3011,10 +3042,10 @@ document.addEventListener('DOMContentLoaded', () => {
 						maskDirty = true; // Token moved, need to recalculate mask (for FoW)
 						drawGrid(); // Redraw immediately for smooth drag feedback
 					} else {
-						// If there IS a collision at the single step target:
-						// The token's position is NOT updated. It stays in its last valid cell.
-						// This prevents moving into the wall, even if the mouse jumps over it.
-						console.log(`Collision detected for ${draggedToken.name} at [${targetX}, ${targetY}]. Blocking move.`);
+						// Every candidate step is blocked: the token stays
+						// in its last valid cell. This prevents moving into
+						// a wall, even if the mouse jumps over it.
+						console.log(`Collision detected for ${draggedToken.name} at [${clampedX}, ${clampedY}]. Blocking move.`);
 						// Optional: Add visual feedback here (e.g., temporary red tint)
 					}
 				}
@@ -3166,13 +3197,14 @@ document.addEventListener('DOMContentLoaded', () => {
 				const clampedY = Math.max(0, Math.min(newY, maxY));
 
 				if (draggedToken.x !== clampedX || draggedToken.y !== clampedY) {
-					let targetX = draggedToken.x + Math.sign(clampedX - draggedToken.x);
-					let targetY = draggedToken.y + Math.sign(clampedY - draggedToken.y);
-					targetX = Math.max(0, Math.min(targetX, maxX));
-					targetY = Math.max(0, Math.min(targetY, maxY));
-					if (!isCollision(targetX, targetY, draggedToken, walls, currentGridWidthCells, currentGridHeightCells)) {
-						draggedToken.x = targetX;
-						draggedToken.y = targetY;
+					// Slide step (v3.4.3): diagonal first, then X-only,
+					// then Y-only — each collision-checked — so a token
+					// dragged diagonally along a wall or toward a doorway
+					// slides instead of sticking on a wall corner.
+					const next = nextSlideStep(draggedToken, clampedX, clampedY, walls, currentGridWidthCells, currentGridHeightCells, isCollision);
+					if (next) {
+						draggedToken.x = next.x;
+						draggedToken.y = next.y;
 						socket.emit('moveToken', { tokenId: draggedToken.id, x: draggedToken.x, y: draggedToken.y, rotation: draggedToken.rotation });
 						maskDirty = true;
 						drawGrid();

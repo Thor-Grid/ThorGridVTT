@@ -4,17 +4,22 @@
 
 ---
 
-## Latest Release: Version 3.4.2 - Stability & DM Tools Update
+## Latest Release: Version 3.4.3 - Slide-Along-Walls Movement
 
-This version fixes connection drops and reconnect problems on ad-hoc / flaky Wi-Fi, and adds a few DM tools. Socket.IO heartbeats are loosened to the defaults (25s ping interval, 20s ping timeout), reconnection is unlimited with automatic re-login after a drop, and token drags now broadcast only the moved token's position instead of the full token list every step. The initiative tracker is now correctly restored after a restart or state import, only the first DM gets the DM slot, the DM token form can add several copies at once with smart placement, and a new Quick Room panel generates a 5x5–20x20 arena or tavern in one click. The in-repo `gameState.json` sample has been removed.
+This version fixes token dragging getting stuck on wall corners — most noticeably on phones, where a token dragged diagonally toward a 1-cell doorway would stick on the corner and need a mouse user to rescue it. Drags now try the diagonal step first, then slide along the wall (X-only, then Y-only) when the diagonal is blocked, each step still checked against walls. Diagonal movement in open space is unchanged, and walls still block: no step can ever land on a wall cell.
 
-**> > > [Download v3.4.2 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
+**> > > [Download v3.4.3 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
 
 The full, detailed user guide is included with the application and available as a PDF in the release downloads.
 
 ---
 
 ## Version History
+
+### **v3.4.3 - Slide-Along-Walls Movement**
+*   **Slide-Along-Walls Dragging:** Token drags now try the diagonal step first, then slide along the wall (X-only, then Y-only) when the diagonal step is blocked by a wall corner. A token dragged diagonally toward a 1-cell doorway slides into line and passes through it instead of sticking on the corner — the fix that was most needed on phones, where a finger almost never drags perfectly straight.
+*   **Diagonal Movement Unchanged:** In open space, diagonal movement works exactly as before — one diagonal step at a time, same speed, same feel. The slide only kicks in when the diagonal step is blocked.
+*   **Walls Still Block:** Every candidate step is still checked against walls, in bounds, one cell at a time, on the client and again on the server. No step can ever land on a wall cell, and a token boxed in by walls stays boxed in.
 
 ### **v3.4.2 - Stability & DM Tools Update**
 *   **Looser Socket.IO Heartbeats:** Ping interval/timeout changed from 10s/5s to the Socket.IO defaults of 25s/20s, so a slow or flaky ad-hoc connection no longer times out and drops players.
