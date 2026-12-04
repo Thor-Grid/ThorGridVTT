@@ -4,17 +4,21 @@
 
 ---
 
-## Latest Release: Version 3.4.4 - Stay With Your Token
+## Latest Release: Version 3.4.5 - Stacked Labels
 
-This version fixes pinch zoom on phones sliding the view around so fast your token flies off the screen. Pinch zoom now anchors to your token instead of the midpoint between your fingers, so your token stays put while you zoom. And a new Center on Me button snaps the view back to your token at the current zoom level, so you can always find yourself again without resetting the whole view.
+This version fixes token name labels smushing together when tokens cluster — a DM label like "gobby 3 (HP: 8/8, Init: 16, AC: 14)" is about 250px wide, so three tokens on neighbouring cells had their labels piled on top of each other. Overlapping labels now stack upward above the cluster instead, so every label stays readable; the selected token's label stays closest to its token, and Hide Labels still hides them all if the stack gets too tall. The Center on Me button is also renamed to "Center Me" so it fits on one line in the control panel.
 
-**> > > [Download v3.4.4 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
+**> > > [Download v3.4.5 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
 
 The full, detailed user guide is included with the application and available as a PDF in the release downloads.
 
 ---
 
 ## Version History
+
+### **v3.4.5 - Stacked Labels**
+*   **Stacked Token Labels:** When tokens cluster together, their name labels now stack upward above the cluster instead of smushing on top of each other. Every label stays visible, measured at its real size (including the taller two-line light-source labels), with the selected / hovered token's label kept closest to its token. The old behaviour hid overlapping labels when zoomed out, which lost labels exactly when tokens were bunched up. If a big stack gets too tall, Hide Labels still hides them all.
+*   **"Center Me" Button:** The Center on Me button is renamed to "Center Me" so its text fits on one line in the narrow control panel. It works exactly as before.
 
 ### **v3.4.4 - Stay With Your Token**
 *   **Center on Me Button:** A new button next to Reset View centres the view on your token — for a player, your selected token, or your first owned token if nothing is selected. For the DM it only ever uses the token you have selected, so with nothing selected it does nothing instead of jumping to some random token out of the dozens on the map. It keeps your current zoom level, so it just brings your token back into the middle of the screen instead of resetting the whole view to 1x.

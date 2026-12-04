@@ -1635,9 +1635,11 @@ document.addEventListener('DOMContentLoaded', () => {
 			// Remove existing token names
 			document.querySelectorAll('.token-name').forEach(el => el.remove());
 
-			const minDistance = 40; // Minimum pixel distance between names
 			const visibleNames = [];
-			const occupiedPositions = new Set();
+			// v3.4.5: label stacking. Labels are placed in priority order
+			// (important first) and each label's real measured box is kept
+			// here so the next one can be shifted up if it would overlap.
+			const placedLabels = [];
 
 			// Determine which tokens' names should potentially be displayed
 			tokensData.forEach(tokenData => {
@@ -1676,29 +1678,13 @@ document.addEventListener('DOMContentLoaded', () => {
 					const priority = isImportant ? 2 : 0; // Priority 2 for important, 0 for others
 
 
-					// Apply overlap check *only* if we are NOT showing all names (i.e., under standard FoW rules) AND below zoom threshold
-					let canShow = true;
-					// Overlap check applies if player, FoW is ON (Map Visible OFF), AND zoom is below threshold (using 1.0 as threshold)
-					// This prevents name clutter in dense areas under FoW unless zoomed in
-					// Also skip overlap check for important tokens (priority 2)
-					if (scale < 1.0 && !isImportant) { // Corrected condition here
-							for (const visible of visibleNames) {
-								// Skip overlap check against other important tokens
-								if (visible.priority === 2) continue;
-
-								const dx_pixels = Math.abs(screenX_center - visible.screenX);
-								const dy_pixels = Math.abs(screenY_top - visible.screenY_top);
-								const distance = Math.sqrt(dx_pixels * dx_pixels + dy_pixels * dy_pixels);
-								// Use minDistance scaled inversely by current zoom level
-								if (distance < minDistance / scale) { // Divide minDistance by scale
-									canShow = false;
-									break;
-								}
-							}
-					}
-
-					// If allowed to show name (either by rule or passing overlap check)
-					if (shouldDisplayName && canShow) {
+					// v3.4.5: no hiding for overlap any more. Every label that
+					// should display is kept; overlapping is resolved by
+					// stacking in the creation loop below, using each label's
+					// real measured size. (The old scale < 1.0 check hid
+					// labels with a fixed 40px distance, far too small for
+					// ~250px DM labels, so clustered tokens lost labels.)
+					if (shouldDisplayName) {
 						// Add to list with calculated priority
 						visibleNames.push({ tokenData, screenX: screenX_center, screenY_top: screenY_top, priority: priority });
 					}
@@ -1725,14 +1711,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
 			// Create and position name divs for the visible names
 			visibleNames.forEach(({ tokenData, screenX, screenY_top, priority }) => { // Include priority in destructuring
-				const posKey = `${Math.round(screenX)},${Math.round(screenY_top)}`;
-				const isHovered = priority === 2; // Priority 2 means it's hovered/dragged
-
-				// If a name is already at this position, AND this token is NOT the one being hovered, skip it.
-				if (occupiedPositions.has(posKey) && !isHovered) {
-					return; // This is the "continue" that skips drawing the overlapping name
-				}
-				occupiedPositions.add(posKey);
 				const nameDiv = document.createElement('div');
 				nameDiv.classList.add('token-name');
 
@@ -1757,13 +1735,47 @@ document.addEventListener('DOMContentLoaded', () => {
 				// Append first to measure (needed for offsetWidth/offsetHeight if calculating true center)
 				document.body.appendChild(nameDiv);
 
+				// v3.4.5: stack overlapping labels. The div's transform is
+				// translate(-50%, -100%), so style.top is the label's bottom
+				// edge and its box is [screenX - w/2, screenX + w/2] x
+				// [bottom - h, bottom]. Labels are placed in priority order
+				// (important first, so the important label stays closest to
+				// its token); any label whose box would overlap one already
+				// placed is shifted straight up until it clears them all.
+				// Nothing is hidden here — Hide Labels is the escape hatch.
+				const labelWidth = nameDiv.offsetWidth;
+				const labelHeight = nameDiv.offsetHeight;
+				let labelBottom = screenY_top - 5; // 5px padding above token
+				const stackGap = 4;
+				for (let guard = 0; guard < 50; guard++) {
+					let highestOverlappedTop = null;
+					for (const placed of placedLabels) {
+						const overlaps =
+							screenX - labelWidth / 2 < placed.right + stackGap &&
+							screenX + labelWidth / 2 > placed.left - stackGap &&
+							labelBottom - labelHeight < placed.bottom &&
+							labelBottom > placed.top;
+						if (overlaps && (highestOverlappedTop === null || placed.top < highestOverlappedTop)) {
+							highestOverlappedTop = placed.top;
+						}
+					}
+					if (highestOverlappedTop === null) break;
+					labelBottom = highestOverlappedTop - stackGap;
+				}
+				placedLabels.push({
+					left: screenX - labelWidth / 2,
+					right: screenX + labelWidth / 2,
+					top: labelBottom - labelHeight,
+					bottom: labelBottom
+				});
+
 				// Position the name div
 				// Set left to the token's screen center X
 					nameDiv.style.left = `${screenX}px`;
-				// Set top to the token's screen top Y minus a small offset.
-				// The CSS transform translate(-50%, -100%) will then correctly
-				// position the name's bottom-center at (screenX, screenY_top - 5).
-					nameDiv.style.top = `${screenY_top - 5}px`; // 5px padding above token
+				// Set top to the label's bottom edge; the CSS transform
+				// translate(-50%, -100%) then correctly positions the
+				// name's bottom-center at (screenX, labelBottom).
+					nameDiv.style.top = `${labelBottom}px`;
 
 
 				// Add hovered style and set z-index
