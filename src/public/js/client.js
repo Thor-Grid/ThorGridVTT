@@ -539,6 +539,16 @@ document.addEventListener('DOMContentLoaded', () => {
 		let pinchStartScale = 1;
 		let pinchStartCenterX = 0;
 		let pinchStartCenterY = 0;
+		// v3.4.4: pinch-zoom anchor token. When a pinch starts, the token
+		// returned by getMyToken() is remembered here (by id, plus its
+		// canvas centre and screen position at pinch start) so the pinch
+		// can zoom around the token instead of the finger midpoint.
+		// Null when there is no token to anchor to (finger midpoint used).
+		let pinchAnchorTokenId = null;
+		let pinchAnchorCanvasX = 0;
+		let pinchAnchorCanvasY = 0;
+		let pinchAnchorScreenX = 0;
+		let pinchAnchorScreenY = 0;
 		let isContextMenuOpen = false;
 		let lastDrawTime = 0;
 		let glowFrame = 0; // Used for token glow animation
@@ -571,6 +581,7 @@ document.addEventListener('DOMContentLoaded', () => {
 		const toggleAllVisibleButton = document.getElementById('toggle-all-visible-button');
 		console.log("toggleAllVisibleButton element:", toggleAllVisibleButton); // DEBUG LOG: Is button element found?
 		const resetViewButton = document.getElementById('reset-view-button');
+		const centerOnMeButton = document.getElementById('center-on-me-button');
 		const backgroundForm = document.getElementById('background-form');
 		const backgroundImageUrlInput = document.getElementById('background-image-url');
 		const backgroundImageFileInput = document.getElementById('background-image-file');
@@ -1822,6 +1833,37 @@ document.addEventListener('DOMContentLoaded', () => {
 			return null; // No interactive token found at position
 		}
 
+		// v3.4.4: the token the view should centre on / anchor a pinch to.
+		// The selected token, if it belongs to the current user (any token
+		// if DM). For a player with nothing selected, their first owned
+		// token (minions count as owned) — a player normally has one or a
+		// few. For the DM, ONLY the selected token: the DM may have dozens
+		// of tokens, so with nothing selected this returns null and the
+		// caller does nothing / falls back to finger-midpoint zoom.
+		function getMyToken() {
+			const isOwner = (token) => token.owner === username || (token.isMinion && token.parentOwner === username);
+			if (selectedTokenIndex >= 0 && tokensData[selectedTokenIndex]) {
+				const selected = tokensData[selectedTokenIndex];
+				if (currentRole === 'dm' || isOwner(selected)) return selected;
+			}
+			if (currentRole === 'dm') return null;
+			return tokensData.find(isOwner) || null;
+		}
+
+		// v3.4.4: centre the view on the user's token at the CURRENT scale
+		// (unlike Reset View, which also resets the scale to 1). Does
+		// nothing when there is no token to centre on.
+		function centerOnMyToken() {
+			const token = getMyToken();
+			if (!token) return;
+			const tokenSize = token.size || 1;
+			const tokenCenterX = (token.x + tokenSize / 2) * gridSize;
+			const tokenCenterY = (token.y + tokenSize / 2) * gridSize;
+			panX = canvas.width / 2 - tokenCenterX * scale;
+			panY = canvas.height / 2 - tokenCenterY * scale;
+			drawGrid();
+		}
+
 		// MODIFIED: handleInteractionStart now implements click-to-select
 		function handleInteractionStart(clientX, clientY) {
 			if (isLoading || isContextMenuOpen) return; // Prevent interaction while loading or menu is open
@@ -2688,6 +2730,13 @@ document.addEventListener('DOMContentLoaded', () => {
 			panY = (canvas.height - currentGridHeightCells * gridSize * scale) / 2;
 			drawGrid();
 		});
+
+		// v3.4.4: Centre the view on the user's own token, keeping the
+		// current zoom level. Guarded so a missing button can't break
+		// the listeners below it.
+		if (centerOnMeButton) {
+			centerOnMeButton.addEventListener('click', centerOnMyToken);
+		}
 		
 		const toggleLabelsButton = document.getElementById('toggle-labels-button');
 		if (toggleLabelsButton) {
@@ -3122,6 +3171,21 @@ document.addEventListener('DOMContentLoaded', () => {
 						touch1.clientY - touch2.clientY
 					);
 					pinchStartScale = scale;
+					// v3.4.4: remember the user's token (if any) so the pinch
+					// zooms around it instead of the finger midpoint. Its
+					// screen position at pinch start is the point that stays
+					// fixed while scaling. No token -> anchor stays null and
+					// the pinch uses the finger midpoint as before.
+					pinchAnchorTokenId = null;
+					const anchorToken = getMyToken();
+					if (anchorToken) {
+						const anchorSize = anchorToken.size || 1;
+						pinchAnchorTokenId = anchorToken.id;
+						pinchAnchorCanvasX = (anchorToken.x + anchorSize / 2) * gridSize;
+						pinchAnchorCanvasY = (anchorToken.y + anchorSize / 2) * gridSize;
+						pinchAnchorScreenX = pinchAnchorCanvasX * scale + panX;
+						pinchAnchorScreenY = pinchAnchorCanvasY * scale + panY;
+					}
 					return; // Done with this event
 				}
 				
@@ -3153,16 +3217,37 @@ document.addEventListener('DOMContentLoaded', () => {
 				
 				const newScale = pinchStartScale * scaleFactor;
 				scale = Math.max(0.2, Math.min(newScale, 5));
-				
-				// Re-pan based on zoom
-				const rect = canvas.getBoundingClientRect();
-				const mouseX = (touch1.clientX + touch2.clientX) / 2 - rect.left;
-				const mouseY = (touch1.clientY + touch2.clientY) / 2 - rect.top;
-				const canvasX = (mouseX - panX) / (pinchStartScale * scaleFactor);
-				const canvasY = (mouseY - panY) / (pinchStartScale * scaleFactor);
-				
-				panX = mouseX - canvasX * scale;
-				panY = mouseY - canvasY * scale;
+
+				if (pinchAnchorTokenId) {
+					// v3.4.4: zoom around the user's token. Keep the token's
+					// screen position (where it was when the pinch started)
+					// fixed while scaling, so the token stays on screen
+					// instead of sliding away from the finger midpoint.
+					// Look the token up fresh each move so a token moved
+					// mid-pinch still tracks; fall back to the canvas centre
+					// recorded at pinch start if it is gone.
+					const liveAnchor = tokensData.find(t => t.id === pinchAnchorTokenId);
+					let anchorCanvasX = pinchAnchorCanvasX;
+					let anchorCanvasY = pinchAnchorCanvasY;
+					if (liveAnchor) {
+						const liveSize = liveAnchor.size || 1;
+						anchorCanvasX = (liveAnchor.x + liveSize / 2) * gridSize;
+						anchorCanvasY = (liveAnchor.y + liveSize / 2) * gridSize;
+					}
+					panX = pinchAnchorScreenX - anchorCanvasX * scale;
+					panY = pinchAnchorScreenY - anchorCanvasY * scale;
+				} else {
+					// No anchor token: re-pan based on zoom around the
+					// finger midpoint, exactly as before.
+					const rect = canvas.getBoundingClientRect();
+					const mouseX = (touch1.clientX + touch2.clientX) / 2 - rect.left;
+					const mouseY = (touch1.clientY + touch2.clientY) / 2 - rect.top;
+					const canvasX = (mouseX - panX) / (pinchStartScale * scaleFactor);
+					const canvasY = (mouseY - panY) / (pinchStartScale * scaleFactor);
+
+					panX = mouseX - canvasX * scale;
+					panY = mouseY - canvasY * scale;
+				}
 
 				drawGrid();
 				return;

@@ -4,17 +4,21 @@
 
 ---
 
-## Latest Release: Version 3.4.3 - Slide-Along-Walls Movement
+## Latest Release: Version 3.4.4 - Stay With Your Token
 
-This version fixes token dragging getting stuck on wall corners — most noticeably on phones, where a token dragged diagonally toward a 1-cell doorway would stick on the corner and need a mouse user to rescue it. Drags now try the diagonal step first, then slide along the wall (X-only, then Y-only) when the diagonal is blocked, each step still checked against walls. Diagonal movement in open space is unchanged, and walls still block: no step can ever land on a wall cell.
+This version fixes pinch zoom on phones sliding the view around so fast your token flies off the screen. Pinch zoom now anchors to your token instead of the midpoint between your fingers, so your token stays put while you zoom. And a new Center on Me button snaps the view back to your token at the current zoom level, so you can always find yourself again without resetting the whole view.
 
-**> > > [Download v3.4.3 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
+**> > > [Download v3.4.4 Here](https://github.com/Thor-Grid/ThorGridVTT/releases/latest) < < <**
 
 The full, detailed user guide is included with the application and available as a PDF in the release downloads.
 
 ---
 
 ## Version History
+
+### **v3.4.4 - Stay With Your Token**
+*   **Center on Me Button:** A new button next to Reset View centres the view on your token — for a player, your selected token, or your first owned token if nothing is selected. For the DM it only ever uses the token you have selected, so with nothing selected it does nothing instead of jumping to some random token out of the dozens on the map. It keeps your current zoom level, so it just brings your token back into the middle of the screen instead of resetting the whole view to 1x.
+*   **Pinch Zoom Anchors to Your Token:** Pinch zooming on a phone now zooms around your token instead of the midpoint between your fingers, so your token stays where it was on screen while you zoom in or out instead of sliding off the edge. If you have no token on the map, pinch zoom works exactly as before, around your fingers.
 
 ### **v3.4.3 - Slide-Along-Walls Movement**
 *   **Slide-Along-Walls Dragging:** Token drags now try the diagonal step first, then slide along the wall (X-only, then Y-only) when the diagonal step is blocked by a wall corner. A token dragged diagonally toward a 1-cell doorway slides into line and passes through it instead of sticking on the corner — the fix that was most needed on phones, where a finger almost never drags perfectly straight.
